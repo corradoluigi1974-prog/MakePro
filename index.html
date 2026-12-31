@@ -16,10 +16,18 @@
     iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; background: #000; opacity: 0; pointer-events: none; transition: opacity .4s; }
     .pronto iframe { opacity: 1; pointer-events: auto; }
     #attesa { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; }
-    #attesa img { width: min(46vw, 240px); height: auto; animation: respiro 2.4s ease-in-out infinite; }
+    #attesa img { width: min(88vw, 60vh, 480px); height: auto; animation: respiro 2.4s ease-in-out infinite; }
     #riserva { color: #b5b5b5; font: 15px Arial, sans-serif; padding: 12px 16px; visibility: hidden; text-align: center; }
     .lento #riserva { visibility: visible; }
     .pronto #attesa { visibility: hidden; }
+    /* effetto resina (telefono): la tela sta sopra a tutto, un tocco la salta */
+    #resina { position: fixed; inset: 0; width: 100%; height: 100%; display: none; background: #000; transition: opacity .45s; touch-action: none; }
+    .cola #resina { display: block; }
+    .cola.sfuma #resina { opacity: 0; pointer-events: none; }
+    .cola #attesa img { visibility: hidden; }
+    #sonoro { position: fixed; z-index: 3; left: 0; right: 0; top: 9%; display: none; text-align: center; color: #b5b5b5; font: 14px Arial, sans-serif; pointer-events: none; }
+    .cola.muto #sonoro { display: block; }
+    .cola.lento #riserva { position: fixed; z-index: 2; left: 0; right: 0; bottom: 22%; }
     @keyframes respiro { 50% { opacity: .55; } }
     @media (prefers-reduced-motion: reduce) { #attesa img { animation: none; } iframe { transition: none; } }
   </style>
@@ -30,13 +38,299 @@
     <a id="riserva" href="https://script.google.com/macros/s/AKfycbwNLYjtmgcqwDflHvEUvRjUbO7LTFTfq7QOHuxbsHkZMXsKjGZKxIx0il3lDSkBR4uN/exec">Ci mette troppo? Apri il programma da qui</a>
   </div>
   <iframe id="programma" title="Make Pro" allow="clipboard-read; clipboard-write; display-capture; fullscreen"></iframe>
+  <canvas id="resina" aria-hidden="true"></canvas>
+  <div id="sonoro">Tocca per il suono</div>
   <script>
     var indirizzo = 'https://script.google.com/macros/s/AKfycbwNLYjtmgcqwDflHvEUvRjUbO7LTFTfq7QOHuxbsHkZMXsKjGZKxIx0il3lDSkBR4uN/exec' + location.search;
     var programma = document.getElementById('programma');
+    var corpo = document.body;
+    var caricato = false;      // il programma e' arrivato
+    var colata = null;         // effetto resina in corso
     document.getElementById('riserva').href = indirizzo;
-    programma.onload = function () { document.body.classList.add('pronto'); };
-    setTimeout(function () { document.body.classList.add('lento'); }, 10000);
+    function mostra() { if (caricato && !colata) corpo.classList.add('pronto'); }
+    programma.onload = function () { caricato = true; mostra(); };
+    setTimeout(function () { if (!caricato) corpo.classList.add('lento'); }, 12000);
     programma.src = indirizzo;
+
+    // ---- EFFETTO RESINA: il logo si scioglie e cola verso il basso (solo telefono) ----
+    // I secondi li decide l'Amministratore nel programma (0 = spento); qui si ricorda l'ultimo valore ricevuto.
+    var SECONDI_BASE = 8;
+    function secondiValidi(n) { return typeof n === 'number' && isFinite(n) && n >= 0 && n <= 20; }
+    function secondi() {
+      try { var t = localStorage.getItem('makepro_resina'), n = Number(t); if (t !== null && t !== '' && secondiValidi(n)) return n; } catch (e) {}
+      return SECONDI_BASE;
+    }
+    function telefono() { return /iPhone|Android.*Mobile|Mobi/i.test(navigator.userAgent || ''); }
+    function menoMovimento() { return !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches); }
+
+    var COMUNE = [
+      'uniform vec2 schermo, angolo;',   // misure in pixel; angolo = alto a sinistra del logo
+      'uniform float lato, T, ora;',     // T 0-1 = avanzamento
+      'float cas(float n) { return fract(sin(n * 91.345) * 4375.85); }',
+      'float onda(float x) { float i = floor(x), f = fract(x); f = f * f * (3. - 2. * f); return mix(cas(i), cas(i + 1.), f); }',
+      // quanto corre ogni punto della larghezza: poche colate larghe e irregolari
+      'float gobba(float x, float c, float l) { x = (x - c) / l; return exp(-x * x); }',
+      'float dito(float x) { return clamp(.10 * onda(x * 13.) + .62 * gobba(x, .100, .035) + .86 * gobba(x, .235, .048) + 1. * gobba(x, .505, .055) + .70 * gobba(x, .760, .042) + .95 * gobba(x, .905, .048), 0., 1.); }',
+      'float lento(float x) { return onda(x * 3.1 + 1.3); }',
+      'float cade(float a) { a = max(a, 0.); return a * a * (.35 + .65 * a); }',
+      'float cima(float x, float giu) { return giu * cade((T - .32 - .08 * lento(x)) / .50); }',
+      'float coda(float x, float giu) { float d = dito(x); return giu * cade((T - .01 - .09 * (1. - d)) / .60) * (.30 + 1.10 * d); }'
+    ].join('\n');
+    // le cinque gocce in fondo alle colate si calcolano una volta sola per fotogramma
+    var VERTICI = [
+      'precision highp float;', COMUNE,
+      'attribute vec2 p; varying vec4 g0, g1, g2, g3, g4;',
+      'vec4 punta(float x, float s, float r) {',
+      '  float giu = (schermo.y - angolo.y) / lato + .5, c = coda(x, giu), y = cima(x, giu) + s + c * s * s * s;',
+      '  float xx = x - (onda(y * 2.4 + ora * .2) - .5) * .05 * smoothstep(.1, .5, T);',
+      '  return vec4(xx, y - r * .7, r * smoothstep(.04, .5, c), 0.);',
+      '}',
+      'void main() {',
+      '  g0 = punta(.100, .825, .026); g1 = punta(.235, .825, .034); g2 = punta(.505, .715, .040); g3 = punta(.760, .81, .030); g4 = punta(.905, .825, .034);',
+      '  gl_Position = vec4(p, 0., 1.);',
+      '}'
+    ].join('\n');
+    var DISEGNO = [
+      'precision highp float;', COMUNE,
+      'uniform sampler2D logo, morbido;',
+      'uniform float vuota;',   // 0-1 = la pozza se ne va
+      'varying vec4 g0, g1, g2, g3, g4;',
+      // punto dello schermo -> punto del logo da cui arriva la resina; z = quanto e' stirata
+      'vec3 origine(vec2 q, float fondo) {',
+      '  float x = q.x + (onda(q.y * 2.4 + ora * .2) - .5) * .05 * smoothstep(.1, .5, T);',
+      '  float giu = fondo + .5, c = coda(x, giu), y = q.y - cima(x, giu), a = 0., b = 1.;',
+      '  for (int i = 0; i < 11; i++) { float m = (a + b) * .5; if (m + c * m * m * m < y) a = m; else b = m; }',
+      '  float s = (a + b) * .5;',
+      '  if (y < 0.) s = y;',
+      '  if (y > 1. + c) s = 1. + (y - 1. - c);',
+      '  return vec3(x, s, c * 3. * s * s);',
+      '}',
+      'float spessore(vec2 q, float fondo) {',
+      '  vec3 o = origine(q, fondo);',
+      '  if (o.x < 0. || o.x > 1. || o.y < 0. || o.y > 1.) return 0.;',
+      '  float h = texture2D(morbido, o.xy).a;',
+      '  float tira = min(1., o.z * .16);',
+      '  return h - tira * .52 * (1. - dito(q.x)) ;',
+      '}',
+      'float goccia(vec2 q, vec4 g) { vec2 p = q - g.xy; p.y *= p.y < 0. ? .42 : .92; return clamp(.5 + (g.z - length(p)) * 9., 0., 1.) * step(.001, g.z); }',
+      'float gocce(vec2 q) { return max(max(max(goccia(q, g0), goccia(q, g1)), max(goccia(q, g2), goccia(q, g3))), goccia(q, g4)); }',
+      'float luce = 0.;',
+      'void tingi(inout vec3 col, vec2 q, vec4 g, vec2 da) {',
+      '  vec4 t = texture2D(morbido, da);',
+      '  col = mix(col, t.rgb / max(t.a, .05), smoothstep(.12, .5, goccia(q, g)));',
+      '  luce = max(luce, smoothstep(.42, .0, length((q - g.xy + vec2(g.z * .34, g.z * .30)) / max(g.z, .001))));',
+      '}',
+      'float pozza(vec2 q, float fondo) {',
+      '  float su = smoothstep(.50, .84, T) * (1. - vuota);',
+      '  float gonfia = .07 * exp(-pow((q.x - .5) * 1.7, 2.)) * smoothstep(.5, .7, T) * (1. - smoothstep(.78, 1., T));',
+      '  float bordo = fondo + .09 - su * (.27 + gonfia + .022 * sin(q.x * 2.7 + ora * .8) + .012 * sin(q.x * 5.3 - ora * 1.1));',
+      '  return clamp(.5 + (q.y - bordo) * 7., 0., 1.);',
+      '}',
+      // tinte del logo per la pozza, mescolate a venature
+      'vec3 tinta(float t) {',
+      '  t = fract(t) * 5.;',
+      '  vec3 a = vec3(.05,.62,.76), b = vec3(.10,.26,.58), c = vec3(.80,.13,.36), d = vec3(.95,.42,.20), e = vec3(1.,.74,.22);',
+      '  if (t < 1.) return mix(a, b, smoothstep(.2, .8, t)); if (t < 2.) return mix(b, c, smoothstep(.2, .8, t - 1.)); if (t < 3.) return mix(c, d, smoothstep(.2, .8, t - 2.));',
+      '  if (t < 4.) return mix(d, e, smoothstep(.2, .8, t - 3.)); return mix(e, a, smoothstep(.2, .8, t - 4.));',
+      '}',
+      'float unisci(float a, float b) { float k = .22, h = max(k - abs(a - b), 0.) / k; return max(a, b) + h * h * k * .25; }',
+      'float campo(vec2 q, float fondo) { return unisci(max(spessore(q, fondo), gocce(q)), pozza(q, fondo)); }',
+      'void main() {',
+      '  vec2 px = vec2(gl_FragCoord.x, schermo.y - gl_FragCoord.y);',
+      '  vec2 q = (px - angolo) / lato;',
+      '  float fondo = (schermo.y - angolo.y) / lato;',
+      '  float vivo = smoothstep(.0, .10, T);',
+      '  float e = .012;',
+      '  float f = campo(q, fondo);',
+      '  if (f < .02 && vivo > 0.) { vec4 z = texture2D(logo, q); if (vivo >= 1. || q.x < 0. || q.x > 1. || q.y < 0. || q.y > 1.) { gl_FragColor = vec4(0., 0., 0., 1.); return; } }',
+      '  vec3 o = origine(q, fondo);',
+      '  vec2 oo = clamp(o.xy, 0., 1.);',
+      '  vec4 netto = texture2D(logo, oo);',
+      '  vec4 sfumo = texture2D(morbido, oo);',
+      '  vec3 col = sfumo.rgb / max(sfumo.a, .02);',
+      '  col = mix(col, netto.rgb / max(netto.a, .02), smoothstep(.5, .98, netto.a) * (1. - .55 * min(1., o.z * .25)));',
+      '  tingi(col, q, g0, vec2(.100, 0.780)); tingi(col, q, g1, vec2(.235, 0.780)); tingi(col, q, g2, vec2(.505, 0.670)); tingi(col, q, g3, vec2(.760, 0.765)); tingi(col, q, g4, vec2(.905, 0.780));',
+      '  vec2 w = vec2(q.x * 1.1, (q.y - fondo) * 2.2);',
+      '  w += .30 * vec2(sin(w.y * 3.1 + ora * .35), sin(w.x * 3.7 - ora * .28));',
+      '  w += .14 * vec2(sin(w.y * 7.3 - ora * .4), sin(w.x * 6.1 + ora * .33));',
+      '  vec3 cp = tinta(w.x * .55 + w.y * .45 + .12);',
+      '  float inp = smoothstep(.12, .62, pozza(q, fondo));',
+      '  col = mix(col, cp, inp);',
+      // luce: la resina e' lucida
+      '  float dx = campo(q + vec2(e, 0.), fondo) - campo(q - vec2(e, 0.), fondo);',
+      '  float dy = campo(q + vec2(0., e), fondo) - campo(q - vec2(0., e), fondo);',
+      '  vec3 n = normalize(vec3(-dx, -dy, .16));',
+      '  float lampo = pow(max(dot(n, normalize(vec3(-.45, -.62, .75))), 0.), 34.);',
+      '  float ombra = .74 + .26 * n.z;',
+      '  col = clamp(col, 0., 1.) * ombra + vec3(1., .98, .94) * max(lampo * .62, luce * .55 * (1. - inp));',
+      '  float af = smoothstep(.40, .52, f);',
+      '  vec4 intero = (q.x < 0. || q.x > 1. || q.y < 0. || q.y > 1.) ? vec4(0.) : texture2D(logo, q);',
+      '  gl_FragColor = vec4(mix(intero.rgb, col * af, vivo), 1.);',
+      '}'
+    ].join('\n');
+
+    // ---- SUONO della resina: colata densa, gocce e pozza che scola (generato qui, nessun file audio) ----
+    function conSuono() { try { return localStorage.getItem('makepro_suono') !== 'NO'; } catch (e) { return true; } }
+    function fruscio(ac, sec) {
+      var b = ac.createBuffer(1, Math.ceil(ac.sampleRate * sec), ac.sampleRate), d = b.getChannelData(0), x = 0;
+      for (var i = 0; i < d.length; i++) { x = (x + .06 * (Math.random() * 2 - 1)) / 1.02; d[i] = x * 5; }
+      return b;
+    }
+    // una bolla densa: nota bassa che sale in fretta, come una goccia che si stacca
+    function bolla(ac, via, t, nota, forza, lunga) {
+      var o = ac.createOscillator(), g = ac.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(nota, t); o.frequency.exponentialRampToValueAtTime(nota * 2.3, t + lunga);
+      g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(forza, t + lunga * .18); g.gain.exponentialRampToValueAtTime(.0001, t + lunga);
+      o.connect(g); g.connect(via); o.start(t); o.stop(t + lunga + .02);
+    }
+    // una massa densa che scorre: fruscio scuro con un filtro che ondeggia
+    function scorre(ac, via, t, dura, da, a, forza) {
+      var n = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain(), l = ac.createOscillator(), lg = ac.createGain();
+      n.buffer = fruscio(ac, 2); n.loop = true;
+      f.type = 'bandpass'; f.Q.value = 2.2; f.frequency.setValueAtTime(da, t); f.frequency.linearRampToValueAtTime(a, t + dura);
+      l.frequency.value = 5.5; lg.gain.value = 90; l.connect(lg); lg.connect(f.frequency);
+      g.gain.setValueAtTime(.0001, t); g.gain.linearRampToValueAtTime(forza, t + dura * .55); g.gain.linearRampToValueAtTime(.0001, t + dura);
+      n.connect(f); f.connect(g); g.connect(via); n.start(t); l.start(t); n.stop(t + dura); l.stop(t + dura);
+    }
+    // T0 = punto dell'effetto in cui il suono comincia (se si tocca lo schermo a meta', parte da li')
+    function suonaColata(ac, via, durata, T0) {
+      var ora = ac.currentTime + .03;
+      function a(T) { return ora + (T - T0) * durata; }
+      if (T0 < .50) scorre(ac, via, a(Math.max(T0, .06)), (.62 - Math.max(T0, .06)) * durata, 330, 620, .9);
+      if (T0 < .60) scorre(ac, via, a(Math.max(T0, .46)), (.88 - Math.max(T0, .46)) * durata, 520, 260, 1.5);
+      [[.17, 210, .22], [.24, 260, .24], [.31, 185, .28], [.39, 300, .22], [.55, 170, .60], [.58, 235, .50], [.615, 150, .62], [.65, 280, .40], [.70, 190, .48], [.76, 140, .42]].forEach(function (b) {
+        if (b[0] > T0) bolla(ac, via, a(b[0]), b[1], b[2], b[0] > .5 ? .20 : .14);
+      });
+    }
+    function suonaScolo(ac, via, dura) {
+      var t = ac.currentTime + .02;
+      scorre(ac, via, t, dura, 300, 760, 1.1);
+      for (var i = 0; i < 6; i++) bolla(ac, via, t + dura * (.08 + i * .14), 170 + i * 38, .36 - i * .04, .13);
+    }
+
+    // copia sfocata del logo: serve per arrotondare i bordi e dare spessore
+    function sfoca(img, n, raggio) {
+      var c = document.createElement('canvas'); c.width = c.height = n;
+      var x = c.getContext('2d'); x.drawImage(img, 0, 0, n, n);
+      var im = x.getImageData(0, 0, n, n), d = im.data, a = new Float32Array(n * n * 4), b = new Float32Array(n * n * 4), i, k, r;
+      for (i = 0; i < n * n; i++) { var al = d[i * 4 + 3] / 255; for (k = 0; k < 3; k++) a[i * 4 + k] = d[i * 4 + k] * al; a[i * 4 + 3] = d[i * 4 + 3]; }
+      function passa(da, su, passo, giro) {
+        for (var u = 0; u < n; u++) for (var k = 0; k < 4; k++) {
+          var somma = 0, base = u * giro + k, v;
+          for (v = -raggio; v <= raggio; v++) if (v >= 0) somma += da[base + v * passo];
+          for (v = 0; v < n; v++) {
+            su[base + v * passo] = somma / (raggio * 2 + 1);
+            if (v + raggio + 1 < n) somma += da[base + (v + raggio + 1) * passo];
+            if (v - raggio >= 0) somma -= da[base + (v - raggio) * passo];
+          }
+        }
+      }
+      for (r = 0; r < 2; r++) { passa(a, b, 4, n * 4); passa(b, a, n * 4, 4); }
+      return new Uint8Array(a);
+    }
+
+    function avviaResina(durata, prova, suono) {
+      if (colata || !(durata > 0)) return false;
+      var img = document.querySelector('#attesa img'), tela = document.getElementById('resina');
+      if (!img.complete || !img.naturalWidth) return false;
+      var gl = null;
+      try { gl = tela.getContext('webgl', { alpha: false, antialias: false }); } catch (e) {}
+      if (!gl) return false;
+      var pr = gl.createProgram(), bene = true;
+      [[gl.VERTEX_SHADER, VERTICI], [gl.FRAGMENT_SHADER, DISEGNO]].forEach(function (t) {
+        var s = gl.createShader(t[0]); gl.shaderSource(s, t[1]); gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { bene = false; if (window.console) console.warn(gl.getShaderInfoLog(s)); }
+        gl.attachShader(pr, s);
+      });
+      gl.linkProgram(pr);
+      if (!bene || !gl.getProgramParameter(pr, gl.LINK_STATUS)) return false;
+      gl.useProgram(pr);
+      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0); gl.bindAttribLocation(pr, 0, 'p');
+      gl.vertexAttribPointer(gl.getAttribLocation(pr, 'p'), 2, gl.FLOAT, false, 0, 0);
+      function immagine(posto, carica) {
+        gl.activeTexture(gl.TEXTURE0 + posto); gl.bindTexture(gl.TEXTURE_2D, gl.createTexture()); carica();
+        [[gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR]].forEach(function (x) { gl.texParameteri(gl.TEXTURE_2D, x[0], x[1]); });
+      }
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+      immagine(0, function () { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img); });
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      var N = 256, dati = sfoca(img, N, 4);
+      immagine(1, function () { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, N, N, 0, gl.RGBA, gl.UNSIGNED_BYTE, dati); });
+      var u = {}; ['logo', 'morbido', 'schermo', 'angolo', 'lato', 'T', 'ora', 'vuota'].forEach(function (k) { u[k] = gl.getUniformLocation(pr, k); });
+      gl.uniform1i(u.logo, 0); gl.uniform1i(u.morbido, 1);
+
+      var me = colata = { inizio: 0, scolo: 0, finito: false, n: 0, da: 0, qualita: 1 };
+      corpo.classList.add('cola');
+      // il telefono lascia partire l'audio da solo solo in certi casi (es. icona sulla schermata Home di Android); altrimenti parte al primo tocco
+      var ac = null, via = null, suonato = false, AC = window.AudioContext || window.webkitAudioContext;
+      function suona() {
+        if (!ac || suonato || me.finito || ac.state !== 'running' || !me.inizio) return;
+        suonato = true; corpo.classList.remove('muto');
+        suonaColata(ac, via, durata, Math.min(1, (performance.now() - me.inizio) / 1000 / durata));
+      }
+      if (AC && suono) {
+        try {
+          ac = new AC(); via = ac.createGain(); via.gain.value = .55;
+          var freno = ac.createDynamicsCompressor(); via.connect(freno); freno.connect(ac.destination);
+          ac.onstatechange = suona;
+          if (ac.state !== 'running') { var att = ac.resume(); if (att && att.catch) att.catch(function () {}); }
+          setTimeout(function () { if (ac && !suonato && !me.finito) corpo.classList.add('muto'); }, 500);
+        } catch (e) { ac = null; }
+      }
+      function chiudi() {
+        if (me.finito) return;
+        me.finito = true;
+        tela.removeEventListener('click', salta);
+        colata = null; mostra();
+        corpo.classList.add('sfuma'); corpo.classList.remove('muto');
+        if (ac) { var fermo = ac; ac = null; try { via.gain.setTargetAtTime(0, fermo.currentTime, .1); } catch (e) {} setTimeout(function () { try { fermo.close(); } catch (e) {} }, 600); }
+        setTimeout(function () { corpo.classList.remove('cola', 'sfuma'); }, 470);
+      }
+      function salta() {
+        if (ac && !suonato && me.inizio) { try { ac.resume().then(suona, function () {}); } catch (e) {} if (corpo.classList.contains('muto')) { corpo.classList.remove('muto'); return; } }   // primo tocco = suono, secondo = salta
+        if (caricato || prova) chiudi();
+      }
+      tela.addEventListener('click', salta);
+      tela.addEventListener('webglcontextlost', chiudi, { once: true });
+      var FINE = .86;   // da qui la pozza scola via; se il programma non e' ancora arrivato aspetta e continua a muoversi
+      function passo(t) {
+        if (me.finito) return;
+        if (!me.inizio) me.inizio = t, suona();
+        var sec = (t - me.inizio) / 1000, T = Math.min(1, sec / durata);
+        if (T >= FINE && !me.scolo && (caricato || prova)) { me.scolo = t; if (ac && suonato) suonaScolo(ac, via, durata * (1 - FINE)); }
+        var vuota = me.scolo ? Math.min(1, (t - me.scolo) / 1000 / (durata * (1 - FINE))) : 0;
+        me.n++; if (me.n === 5) me.da = t;
+        if (me.n === 25 && t - me.da > 560) me.qualita = .6;   // telefono lento: immagine un po' meno fitta, movimento fluido
+        var k = Math.min(window.devicePixelRatio || 1, 1.5) * me.qualita, w = Math.round(tela.clientWidth * k), h = Math.round(tela.clientHeight * k);
+        if (tela.width !== w || tela.height !== h) { tela.width = w; tela.height = h; gl.viewport(0, 0, w, h); }
+        var r = img.getBoundingClientRect();
+        gl.uniform2f(u.schermo, w, h); gl.uniform2f(u.angolo, r.left * k, r.top * k); gl.uniform1f(u.lato, r.width * k);
+        gl.uniform1f(u.T, T); gl.uniform1f(u.ora, sec); gl.uniform1f(u.vuota, vuota * vuota * (3 - 2 * vuota));
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        if (vuota >= 1) { chiudi(); return; }
+        requestAnimationFrame(passo);
+      }
+      requestAnimationFrame(passo);
+      return true;
+    }
+
+    (function () {
+      if (!telefono() || menoMovimento() || !(secondi() > 0)) return;
+      var img = document.querySelector('#attesa img'), via = function () { if (!corpo.classList.contains('pronto')) avviaResina(secondi(), false, conSuono()); };
+      if (img.complete && img.naturalWidth) via(); else img.addEventListener('load', via, { once: true });
+    })();
+
+    // il programma manda i secondi scelti dall'Amministratore; "prova" fa vedere subito l'effetto
+    window.addEventListener('message', function (ev) {
+      if (!/^https:[/][/][a-z0-9-]+-script[.]googleusercontent[.]com$/.test(ev.origin)) return;
+      var d = ev.data;
+      if (!d || d.makepro !== 'resina' || !secondiValidi(d.secondi)) return;
+      if (!d.prova) try { localStorage.setItem('makepro_resina', String(d.secondi)); localStorage.setItem('makepro_suono', d.suono === false ? 'NO' : 'SI'); } catch (e) {}
+      if (d.prova) { var ok = avviaResina(d.secondi, true, d.suono !== false); try { ev.source.postMessage({ makepro: 'resina-ok', partita: ok }, ev.origin); } catch (e) {} }
+    });
   </script>
 </body>
 </html>
