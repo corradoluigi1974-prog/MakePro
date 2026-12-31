@@ -47,10 +47,10 @@
     var caricato = false;      // il programma e' arrivato
     var colata = null;         // effetto resina in corso
     document.getElementById('riserva').href = indirizzo;
-    function mostra() { if (caricato && !colata) corpo.classList.add('pronto'); }
-    programma.onload = function () { caricato = true; mostra(); };
+    var inArrivo = false;      // l'effetto sta per partire: il programma aspetta ad apparire
+    function mostra() { if (caricato && !colata && !inArrivo) corpo.classList.add('pronto'); }
+    programma.onload = function () { caricato = true; if (colata) colata.arrivato(); mostra(); };
     setTimeout(function () { if (!caricato) corpo.classList.add('lento'); }, 12000);
-    programma.src = indirizzo;
 
     // ---- EFFETTO RESINA: il logo si scioglie e cola verso il basso (solo telefono) ----
     // I secondi li decide l'Amministratore nel programma (0 = spento); qui si ricorda l'ultimo valore ricevuto.
@@ -60,8 +60,11 @@
       try { var t = localStorage.getItem('makepro_resina'), n = Number(t); if (t !== null && t !== '' && secondiValidi(n)) return n; } catch (e) {}
       return SECONDI_BASE;
     }
-    function telefono() { return /iPhone|Android.*Mobile|Mobi/i.test(navigator.userAgent || ''); }
-    function menoMovimento() { return !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches); }
+    function telefono() {
+      if (/iPhone|Android.*Mobile|Mobi/i.test(navigator.userAgent || '')) return true;
+      return !!(window.matchMedia && matchMedia('(pointer: coarse)').matches) && Math.min(screen.width, screen.height) <= 600;   // telefono in modalita' 'sito desktop'
+    }
+    var PROVA = location.hash === '#prova';   // indirizzo con #prova in fondo: effetto su ogni dispositivo, con scritto come e' stato disegnato
 
     var COMUNE = [
       'uniform vec2 schermo, angolo;',   // misure in pixel; angolo = alto a sinistra del logo
@@ -209,11 +212,11 @@
       for (var i = 0; i < 6; i++) bolla(ac, via, t + dura * (.08 + i * .14), 170 + i * 38, .36 - i * .04, .13);
     }
 
-    // copia sfocata del logo: serve per arrotondare i bordi e dare spessore
-    function sfoca(img, n, raggio) {
+    // il logo come punti di colore; con raggio > 0 anche sfocato (arrotonda i bordi e da' spessore)
+    function punti(img, n, raggio) {
       var c = document.createElement('canvas'); c.width = c.height = n;
       var x = c.getContext('2d'); x.drawImage(img, 0, 0, n, n);
-      var im = x.getImageData(0, 0, n, n), d = im.data, a = new Float32Array(n * n * 4), b = new Float32Array(n * n * 4), i, k, r;
+      var d = x.getImageData(0, 0, n, n).data, a = new Float32Array(n * n * 4), b = new Float32Array(n * n * 4), i, k, r;
       for (i = 0; i < n * n; i++) { var al = d[i * 4 + 3] / 255; for (k = 0; k < 3; k++) a[i * 4 + k] = d[i * 4 + k] * al; a[i * 4 + 3] = d[i * 4 + 3]; }
       function passa(da, su, passo, giro) {
         for (var u = 0; u < n; u++) for (var k = 0; k < 4; k++) {
@@ -226,44 +229,143 @@
           }
         }
       }
-      for (r = 0; r < 2; r++) { passa(a, b, 4, n * 4); passa(b, a, n * 4, 4); }
+      if (raggio) for (r = 0; r < 2; r++) { passa(a, b, 4, n * 4); passa(b, a, n * 4, 4); }
       return new Uint8Array(a);
+    }
+
+    // IL MOTORE: disegna i fotogrammi. Gira in un processo a parte (cosi' il caricamento del programma non lo ferma)
+    // oppure, se il telefono non lo permette, dentro la pagina. Non usa niente di esterno: riceve tutto in d.
+    function motore(tela, d, avvisa) {
+      var FINE = .86;   // da qui la pozza scola via; se il programma non e' ancora arrivato aspetta e continua a muoversi
+      var st = { m: d.m, scola: d.scola, fermo: false }, disegna = d.piatto ? piatto() : tridimensionale();
+      if (!disegna) return null;
+      var prima = 0, sec = 0, scolo = -1, n = 0, da = 0, qualita = 1;
+      function passo() {
+        if (st.fermo) return;
+        var t = performance.now(), dt = prima ? Math.min((t - prima) / 1000, .1) : 0;   // se il telefono si inceppa, l'effetto aspetta: non salta avanti
+        prima = t; sec += dt;
+        var T = Math.min(1, sec / d.durata);
+        if (T >= FINE && scolo < 0 && st.scola) { scolo = sec; avvisa('scolo'); }
+        var v = scolo >= 0 ? Math.min(1, (sec - scolo) / (d.durata * (1 - FINE))) : 0;
+        n++; if (n === 5) da = t;
+        if (n === 25 && t - da > 560) qualita = .6;   // telefono lento: immagine meno fitta, movimento fluido
+        var k = st.m.k * qualita, w = Math.round(st.m.w * k), h = Math.round(st.m.h * k);
+        if (tela.width !== w || tela.height !== h) { tela.width = w; tela.height = h; }
+        disegna(w, h, st.m.x * k, st.m.y * k, st.m.l * k, T, sec, v * v * (3 - 2 * v));
+        if (n === 2) avvisa('via');
+        if (v >= 1) { avvisa('fine'); return; }
+        requestAnimationFrame(passo);
+      }
+      function tridimensionale() {
+        var gl = null, bene = true;
+        try { gl = tela.getContext('webgl', { alpha: false, antialias: false }); } catch (e) {}
+        if (!gl) { avvisa('nota', 'niente WebGL'); return null; }
+        var pr = gl.createProgram();
+        [[gl.VERTEX_SHADER, d.vertici], [gl.FRAGMENT_SHADER, d.disegno]].forEach(function (t) {
+          var s = gl.createShader(t[0]); gl.shaderSource(s, t[1]); gl.compileShader(s);
+          if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { bene = false; avvisa('nota', String(gl.getShaderInfoLog(s)).slice(0, 200)); }
+          gl.attachShader(pr, s);
+        });
+        gl.bindAttribLocation(pr, 0, 'p'); gl.linkProgram(pr);
+        if (!bene || !gl.getProgramParameter(pr, gl.LINK_STATUS)) { if (bene) avvisa('nota', String(gl.getProgramInfoLog(pr)).slice(0, 200)); return null; }
+        gl.useProgram(pr);
+        gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+        [[d.netto, d.nNetto], [d.morbido, d.nMorbido]].forEach(function (x, i) {
+          gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, x[1], x[1], 0, gl.RGBA, gl.UNSIGNED_BYTE, x[0]);
+          [[gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR]].forEach(function (y) { gl.texParameteri(gl.TEXTURE_2D, y[0], y[1]); });
+        });
+        var u = {}; ['logo', 'morbido', 'schermo', 'angolo', 'lato', 'T', 'ora', 'vuota'].forEach(function (k) { u[k] = gl.getUniformLocation(pr, k); });
+        gl.uniform1i(u.logo, 0); gl.uniform1i(u.morbido, 1);
+        tela.addEventListener('webglcontextlost', function () { if (!st.fermo) avvisa('perso'); });
+        return function (w, h, x, y, l, T, ora, vuota) {
+          gl.viewport(0, 0, w, h);
+          gl.uniform2f(u.schermo, w, h); gl.uniform2f(u.angolo, x, y); gl.uniform1f(u.lato, l);
+          gl.uniform1f(u.T, T); gl.uniform1f(u.ora, ora); gl.uniform1f(u.vuota, vuota);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+        };
+      }
+      // disegno semplice, a strisce: per i telefoni senza grafica 3D
+      function piatto() {
+        var c = tela.getContext('2d');
+        if (!c || !d.img) return null;
+        function sm(a, b, x) { x = Math.max(0, Math.min(1, (x - a) / (b - a))); return x * x * (3 - 2 * x); }
+        function gobba(x, m, l) { x = (x - m) / l; return Math.exp(-x * x); }
+        function dito(x) { return Math.min(1, .06 + .62 * gobba(x, .1, .035) + .86 * gobba(x, .235, .048) + gobba(x, .505, .055) + .7 * gobba(x, .76, .042) + .95 * gobba(x, .905, .048)); }
+        function cade(a) { a = Math.max(a, 0); return a * a * (.35 + .65 * a); }
+        var gocce = [[.1, .825, .026, '#d9694f'], [.235, .825, .034, '#7d7fb0'], [.505, .715, .04, '#dd5068'], [.76, .81, .03, '#2f7cad'], [.905, .825, .034, '#43a3b8']];
+        return function (w, h, x0, y0, l, T, ora, vuota) {
+          var giu = (h - y0) / l + .5, W = d.img.naturalWidth, H = d.img.naturalHeight, col = 110, q = 12, i, j;
+          function cima(x) { return giu * cade((T - .32 - .04 * (1 + Math.sin(x * 5 + 1))) / .5); }
+          function coda(x) { var f = dito(x); return giu * cade((T - .01 - .09 * (1 - f)) / .6) * (.3 + 1.1 * f); }
+          c.fillStyle = '#000'; c.fillRect(0, 0, w, h);
+          for (i = 0; i < col; i++) {
+            var x = (i + .5) / col, a = cima(x), b = coda(x);
+            for (j = 0; j < q; j++) {
+              var s0 = j / q, s1 = (j + 1) / q, ya = a + s0 + b * s0 * s0 * s0, yb = a + s1 + b * s1 * s1 * s1;
+              if (y0 + ya * l > h) break;
+              c.drawImage(d.img, i / col * W, s0 * H, W / col, H / q, x0 + i / col * l, y0 + ya * l, l / col + .8, (yb - ya) * l + .8);
+            }
+          }
+          gocce.forEach(function (g) {
+            var b = coda(g[0]), r = g[2] * sm(.04, .5, b) * l, y = y0 + (cima(g[0]) + g[1] + b * g[1] * g[1] * g[1]) * l;
+            if (r < .5) return;
+            c.fillStyle = g[3]; c.beginPath(); c.ellipse(x0 + g[0] * l, y - r * .6, r, r * 1.35, 0, 0, 7); c.fill();
+          });
+          var su = sm(.5, .84, T) * (1 - vuota);
+          if (su > 0) {
+            var g = c.createLinearGradient(0, 0, w, 0);
+            ['#0d9ec2', '#1a4294', '#cc215c', '#f26b33', '#ffbd38', '#0d9ec2'].forEach(function (z, i) { g.addColorStop(i / 5, z); });
+            c.fillStyle = g; c.beginPath(); c.moveTo(0, h);
+            for (i = 0; i <= 40; i++) c.lineTo(i / 40 * w, h + (.09 - su * (.27 + .022 * Math.sin(i * .09 + ora * .8) + .012 * Math.sin(i * .2 - ora * 1.1))) * l);
+            c.lineTo(w, h); c.fill();
+          }
+        };
+      }
+      requestAnimationFrame(passo);
+      return st;
     }
 
     function avviaResina(durata, prova, suono) {
       if (colata || !(durata > 0)) return false;
-      var img = document.querySelector('#attesa img'), tela = document.getElementById('resina');
+      var img = document.querySelector('#attesa img'), tela, lavoro = null, st = null, modo = 0, note = [], NOMI = ['processo a parte', 'dentro la pagina', 'disegno semplice'];
       if (!img.complete || !img.naturalWidth) return false;
-      var gl = null;
-      try { gl = tela.getContext('webgl', { alpha: false, antialias: false }); } catch (e) {}
-      if (!gl) return false;
-      var pr = gl.createProgram(), bene = true;
-      [[gl.VERTEX_SHADER, VERTICI], [gl.FRAGMENT_SHADER, DISEGNO]].forEach(function (t) {
-        var s = gl.createShader(t[0]); gl.shaderSource(s, t[1]); gl.compileShader(s);
-        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { bene = false; if (window.console) console.warn(gl.getShaderInfoLog(s)); }
-        gl.attachShader(pr, s);
-      });
-      gl.linkProgram(pr);
-      if (!bene || !gl.getProgramParameter(pr, gl.LINK_STATUS)) return false;
-      gl.useProgram(pr);
-      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-      gl.enableVertexAttribArray(0); gl.bindAttribLocation(pr, 0, 'p');
-      gl.vertexAttribPointer(gl.getAttribLocation(pr, 'p'), 2, gl.FLOAT, false, 0, 0);
-      function immagine(posto, carica) {
-        gl.activeTexture(gl.TEXTURE0 + posto); gl.bindTexture(gl.TEXTURE_2D, gl.createTexture()); carica();
-        [[gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR]].forEach(function (x) { gl.texParameteri(gl.TEXTURE_2D, x[0], x[1]); });
+      var me = colata = { inizio: 0, finito: false }, dati;
+      function misure() { var r = img.getBoundingClientRect(); return { k: Math.min(window.devicePixelRatio || 1, 1.5), w: window.innerWidth, h: window.innerHeight, x: r.left, y: r.top, l: r.width }; }
+      function manda(o) { if (lavoro) lavoro.postMessage(o); else if (st) for (var k in o) st[k] = o[k]; }
+      function rimisura() { manda({ m: misure() }); }
+      function telaNuova() { var v = document.getElementById('resina'), c = document.createElement('canvas'); c.id = 'resina'; c.setAttribute('aria-hidden', 'true'); c.addEventListener('click', salta); v.parentNode.replaceChild(c, v); tela = c; }
+      function ferma() { if (lavoro) { lavoro.terminate(); lavoro = null; } if (st) { st.fermo = true; st = null; } clearTimeout(me.guardia); }
+      // prova i tre modi di disegnare, dal migliore al piu' semplice
+      function parti() {
+        var questo = modo;
+        function avvisa(che, testo) {
+          if (me.finito || modo !== questo) return;
+          if (che === 'nota') note.push(testo);
+          else if (che === 'via') { clearTimeout(me.guardia); if (!me.inizio) { me.inizio = performance.now(); inArrivo = false; corpo.classList.add('cola'); apriSuono(); } }
+          else if (che === 'scolo') { if (ac && suonato) suonaScolo(ac, via, durata * .14); }
+          else if (che === 'fine') chiudi();
+          else if (che === 'perso') altro();
+        }
+        telaNuova();
+        dati.m = misure(); dati.scola = caricato || prova; dati.piatto = questo === 2; dati.img = questo === 2 ? img : null;
+        try {
+          if (questo === 0) {
+            if (!window.Worker || !tela.transferControlToOffscreen) { altro(); return; }
+            var codice = 'var st; ' + motore.toString() + '; onmessage = function (e) { var o = e.data; if (o.tela) { st = motore(o.tela, o.d, function (c, t) { postMessage([c, t]); }); if (!st) postMessage(["perso"]); } else if (st) for (var k in o) st[k] = o[k]; };';
+            lavoro = new Worker(URL.createObjectURL(new Blob([codice], { type: 'text/javascript' })));
+            lavoro.onmessage = function (e) { avvisa(e.data[0], e.data[1]); };
+            lavoro.onerror = function (e) { note.push(String(e.message || 'errore')); if (modo === questo) altro(); };
+            var fuori = tela.transferControlToOffscreen();
+            lavoro.postMessage({ tela: fuori, d: dati }, [fuori]);
+          } else { st = motore(tela, dati, avvisa); if (!st) { altro(); return; } }
+          me.guardia = setTimeout(function () { note.push('nessun disegno'); altro(); }, 2500);
+        } catch (e) { note.push(String(e && e.message)); if (modo === questo) altro(); }
       }
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-      immagine(0, function () { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img); });
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-      var N = 256, dati = sfoca(img, N, 4);
-      immagine(1, function () { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, N, N, 0, gl.RGBA, gl.UNSIGNED_BYTE, dati); });
-      var u = {}; ['logo', 'morbido', 'schermo', 'angolo', 'lato', 'T', 'ora', 'vuota'].forEach(function (k) { u[k] = gl.getUniformLocation(pr, k); });
-      gl.uniform1i(u.logo, 0); gl.uniform1i(u.morbido, 1);
+      function altro() { ferma(); if (me.finito) return; if (modo >= 2 || me.inizio) { chiudi(); return; } modo++; parti(); }
 
-      var me = colata = { inizio: 0, scolo: 0, finito: false, n: 0, da: 0, qualita: 1 };
-      corpo.classList.add('cola');
       // il telefono lascia partire l'audio da solo solo in certi casi (es. icona sulla schermata Home di Android); altrimenti parte al primo tocco
       var ac = null, via = null, suonato = false, AC = window.AudioContext || window.webkitAudioContext;
       function suona() {
@@ -271,56 +373,47 @@
         suonato = true; corpo.classList.remove('muto');
         suonaColata(ac, via, durata, Math.min(1, (performance.now() - me.inizio) / 1000 / durata));
       }
-      if (AC && suono) {
+      function apriSuono() {
+        if (!AC || !suono) return;
         try {
           ac = new AC(); via = ac.createGain(); via.gain.value = .55;
           var freno = ac.createDynamicsCompressor(); via.connect(freno); freno.connect(ac.destination);
-          ac.onstatechange = suona;
+          ac.onstatechange = suona; suona();
           if (ac.state !== 'running') { var att = ac.resume(); if (att && att.catch) att.catch(function () {}); }
           setTimeout(function () { if (ac && !suonato && !me.finito) corpo.classList.add('muto'); }, 500);
         } catch (e) { ac = null; }
       }
       function chiudi() {
         if (me.finito) return;
-        me.finito = true;
-        tela.removeEventListener('click', salta);
-        colata = null; mostra();
+        me.finito = true; ferma();
+        window.removeEventListener('resize', rimisura);
+        colata = null; inArrivo = false; mostra();
         corpo.classList.add('sfuma'); corpo.classList.remove('muto');
         if (ac) { var fermo = ac; ac = null; try { via.gain.setTargetAtTime(0, fermo.currentTime, .1); } catch (e) {} setTimeout(function () { try { fermo.close(); } catch (e) {} }, 600); }
         setTimeout(function () { corpo.classList.remove('cola', 'sfuma'); }, 470);
+        if (PROVA) alert('Effetto resina: ' + (me.inizio ? NOMI[modo] : 'NON partito') + (note.length ? ' - ' + note.join(' | ') : ''));
       }
       function salta() {
         if (ac && !suonato && me.inizio) { try { ac.resume().then(suona, function () {}); } catch (e) {} if (corpo.classList.contains('muto')) { corpo.classList.remove('muto'); return; } }   // primo tocco = suono, secondo = salta
         if (caricato || prova) chiudi();
       }
-      tela.addEventListener('click', salta);
-      tela.addEventListener('webglcontextlost', chiudi, { once: true });
-      var FINE = .86;   // da qui la pozza scola via; se il programma non e' ancora arrivato aspetta e continua a muoversi
-      function passo(t) {
-        if (me.finito) return;
-        if (!me.inizio) me.inizio = t, suona();
-        var sec = (t - me.inizio) / 1000, T = Math.min(1, sec / durata);
-        if (T >= FINE && !me.scolo && (caricato || prova)) { me.scolo = t; if (ac && suonato) suonaScolo(ac, via, durata * (1 - FINE)); }
-        var vuota = me.scolo ? Math.min(1, (t - me.scolo) / 1000 / (durata * (1 - FINE))) : 0;
-        me.n++; if (me.n === 5) me.da = t;
-        if (me.n === 25 && t - me.da > 560) me.qualita = .6;   // telefono lento: immagine un po' meno fitta, movimento fluido
-        var k = Math.min(window.devicePixelRatio || 1, 1.5) * me.qualita, w = Math.round(tela.clientWidth * k), h = Math.round(tela.clientHeight * k);
-        if (tela.width !== w || tela.height !== h) { tela.width = w; tela.height = h; gl.viewport(0, 0, w, h); }
-        var r = img.getBoundingClientRect();
-        gl.uniform2f(u.schermo, w, h); gl.uniform2f(u.angolo, r.left * k, r.top * k); gl.uniform1f(u.lato, r.width * k);
-        gl.uniform1f(u.T, T); gl.uniform1f(u.ora, sec); gl.uniform1f(u.vuota, vuota * vuota * (3 - 2 * vuota));
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
-        if (vuota >= 1) { chiudi(); return; }
-        requestAnimationFrame(passo);
-      }
-      requestAnimationFrame(passo);
+      me.arrivato = function () { manda({ scola: true }); };
+      window.addEventListener('resize', rimisura);
+      try { dati = { durata: durata, vertici: VERTICI, disegno: DISEGNO, netto: punti(img, 512, 0), nNetto: 512, morbido: punti(img, 256, 4), nMorbido: 256 }; } catch (e) { note.push(String(e && e.message)); chiudi(); return false; }
+      parti();
       return true;
     }
 
     (function () {
-      if (!telefono() || menoMovimento() || !(secondi() > 0)) return;
-      var img = document.querySelector('#attesa img'), via = function () { if (!corpo.classList.contains('pronto')) avviaResina(secondi(), false, conSuono()); };
-      if (img.complete && img.naturalWidth) via(); else img.addEventListener('load', via, { once: true });
+      var quanto = secondi() || (PROVA ? SECONDI_BASE : 0);
+      if (!(telefono() || PROVA) || !(quanto > 0)) return;
+      var img = document.querySelector('#attesa img');
+      function via() { if (!avviaResina(quanto, false, conSuono())) { inArrivo = false; mostra(); } }
+      inArrivo = true;
+      if (img.complete && img.naturalWidth) { via(); return; }
+      img.addEventListener('load', via, { once: true });
+      img.addEventListener('error', function () { inArrivo = false; mostra(); }, { once: true });
+      setTimeout(function () { if (inArrivo && !colata) { inArrivo = false; mostra(); } }, 8000);   // rete lentissima: si entra senza effetto
     })();
 
     // il programma manda i secondi scelti dall'Amministratore; "prova" fa vedere subito l'effetto
@@ -331,6 +424,7 @@
       if (!d.prova) try { localStorage.setItem('makepro_resina', String(d.secondi)); localStorage.setItem('makepro_suono', d.suono === false ? 'NO' : 'SI'); } catch (e) {}
       if (d.prova) { var ok = avviaResina(d.secondi, true, d.suono !== false); try { ev.source.postMessage({ makepro: 'resina-ok', partita: ok }, ev.origin); } catch (e) {} }
     });
+    programma.src = indirizzo;
   </script>
 </body>
 </html>
