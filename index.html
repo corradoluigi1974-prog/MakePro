@@ -582,7 +582,7 @@
 
     (function () {
       var quanto = secondi() || (PROVA ? SECONDI_BASE : 0);
-      if (!(telefono() || PROVA) || !(quanto > 0)) return;
+      if (!PROVA || !(quanto > 0)) return;   // v2.25.0: da sola non parte piu'; la chiede il programma quando entra un privato
       var img = document.querySelector('#attesa img');
       function via() { lancia(quanto, false, conSuono(), effetto(), function (ok) { if (!ok) { inArrivo = false; mostra(); } }); }
       inArrivo = true;
@@ -592,10 +592,20 @@
       setTimeout(function () { if (inArrivo && !colata) { inArrivo = false; mostra(); } }, 8000);   // rete lentissima: si entra senza effetto
     })();
 
-    // il programma manda i secondi scelti dall'Amministratore; "prova" fa vedere subito l'effetto
+    // v2.25.0: se il fuoco e' su questa pagina, le combinazioni di tasti passano al programma (decide lui se aprono l'accesso riservato)
+    var chi = null, dove = '';
+    window.addEventListener('keydown', function (ev) {
+      if (!chi || !(ev.ctrlKey || ev.altKey) || !/^(Key[A-Z]|Digit[0-9]|Numpad[0-9])$/.test(ev.code || '')) return;
+      try { chi.postMessage({ makepro: 'tasti', code: ev.code, ctrlKey: ev.ctrlKey, altKey: ev.altKey, shiftKey: ev.shiftKey }, dove); } catch (e) {}
+    });
+
+    // il programma chiede l'effetto con "prova": quando entra un privato, o dal tasto Prova del pannello
     window.addEventListener('message', function (ev) {
       if (!/^https:[/][/][a-z0-9-]+-script[.]googleusercontent[.]com$/.test(ev.origin)) return;
+      if (ev.data && ev.data.makepro === 'resina') { chi = ev.source; dove = ev.origin; }
       var d = ev.data;
+      // versione del programma nel titolo della finestra, di fianco al nome
+      if (d && d.makepro === 'versione' && /^[0-9]+([.][0-9]+){1,3}$/.test(d.v)) { document.title = 'Make Pro v' + d.v; try { ev.source.postMessage({ makepro: 'versione-ok' }, ev.origin); } catch (e) {} return; }
       if (!d || d.makepro !== 'resina' || !secondiValidi(d.secondi)) return;
       if (!d.prova) try { localStorage.setItem('makepro_resina', String(d.secondi)); localStorage.setItem('makepro_suono', d.suono === false ? 'NO' : 'SI'); localStorage.setItem('makepro_effetto', d.tipo === 'barattoli' ? 'barattoli' : 'cola'); } catch (e) {}
       if (d.prova) lancia(d.secondi, true, d.suono !== false, d.tipo, function (ok) { try { ev.source.postMessage({ makepro: 'resina-ok', partita: ok, due: true }, ev.origin); } catch (e) {} });
