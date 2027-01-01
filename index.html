@@ -37,7 +37,7 @@
     <img src="logo-m.png" width="512" height="512" alt="Make Pro">
     <a id="riserva" href="https://script.google.com/macros/s/AKfycbwNLYjtmgcqwDflHvEUvRjUbO7LTFTfq7QOHuxbsHkZMXsKjGZKxIx0il3lDSkBR4uN/exec">Ci mette troppo? Apri il programma da qui</a>
   </div>
-  <iframe id="programma" title="Make Pro" allow="clipboard-read; clipboard-write; display-capture; fullscreen"></iframe>
+  <iframe id="programma" title="Make Pro" allow="clipboard-read; clipboard-write; display-capture; fullscreen; screen-wake-lock"></iframe>
   <canvas id="resina" aria-hidden="true"></canvas>
   <div id="sonoro">Tocca per il suono</div>
   <script>
@@ -610,6 +610,17 @@
       if (!d.prova) try { localStorage.setItem('makepro_resina', String(d.secondi)); localStorage.setItem('makepro_suono', d.suono === false ? 'NO' : 'SI'); localStorage.setItem('makepro_effetto', d.tipo === 'barattoli' ? 'barattoli' : 'cola'); } catch (e) {}
       if (d.prova) lancia(d.secondi, true, d.suono !== false, d.tipo, function (ok) { try { ev.source.postMessage({ makepro: 'resina-ok', partita: ok, due: true }, ev.origin); } catch (e) {} });
     });
+    // v2.50.0: sul telefono lo schermo resta acceso finche' il programma e' aperto e in vista
+    (function () {
+      var blocco = null;
+      function tieni() {
+        if (blocco || document.hidden || !navigator.wakeLock || !matchMedia('(pointer: coarse)').matches) return;
+        navigator.wakeLock.request('screen').then(function (b) { blocco = b; b.addEventListener('release', function () { blocco = null; }); }).catch(function () {});
+      }
+      document.addEventListener('visibilitychange', tieni);
+      document.addEventListener('pointerdown', tieni, true);
+      tieni();
+    })();
     programma.src = indirizzo;
   </script>
 </body>
